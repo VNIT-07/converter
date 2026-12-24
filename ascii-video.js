@@ -554,13 +554,19 @@ function renderQueue() {
 }
 
 function fileKind(file) {
-    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp|svg|heic|heif)$/i.test(file.name)) return 'image';
-    if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|avi|ogv|3gp)$/i.test(file.name)) return 'video';
+    if (!file) return '';
+    const type = file.type || '';
+    const name = file.name || '';
+    if (type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp|svg|heic|heif)$/i.test(name)) return 'image';
+    if (type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|avi|ogv|3gp)$/i.test(name)) return 'video';
     return '';
 }
 
 function addFilesToQueue(fileList) {
-    if (busy()) return;
+    if (busy()) {
+        showHud('Wait for the current export to finish.');
+        return;
+    }
     const files = Array.from(fileList || []).filter(file => fileKind(file));
     if (!files.length) {
         showHud('Choose an image or video file.');
@@ -1121,30 +1127,70 @@ function buildPanel() {
         else if (k === 'r') resetSettings();
     });
 
+    const dropCardBtn = byId('dropCardBtn');
     let dragDepth = 0;
-    const isFileDrag = e => Array.from(e.dataTransfer?.types || []).includes('Files');
+    const isFileDrag = e => {
+        const dt = e.dataTransfer;
+        if (!dt) return false;
+        if (dt.files && dt.files.length > 0) return true;
+        if (dt.items && Array.from(dt.items).some(item => item.kind === 'file')) return true;
+        return Array.from(dt.types || []).some(type => {
+            const t = String(type).toLowerCase();
+            return t === 'files' || t === 'application/x-moz-file' || t === 'public.file-url';
+        });
+    };
+    const getDroppedFiles = dt => {
+        if (!dt) return [];
+        if (dt.files && dt.files.length > 0) return Array.from(dt.files);
+        if (dt.items) {
+            return Array.from(dt.items)
+                .filter(item => item.kind === 'file')
+                .map(item => item.getAsFile())
+                .filter(Boolean);
+        }
+        return [];
+    };
+    const showDropState = () => {
+        if (busy()) return;
+        dropOverlay.hidden = false;
+        dropCardBtn.classList.add('drag-over');
+    };
+    const hideDropState = () => {
+        dragDepth = 0;
+        dropOverlay.hidden = true;
+        dropCardBtn.classList.remove('drag-over');
+    };
     window.addEventListener('dragenter', e => {
         if (!isFileDrag(e)) return;
         e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = busy() ? 'none' : 'copy';
         dragDepth++;
-        if (!busy()) dropOverlay.hidden = false;
-    });
+        showDropState();
+    }, true);
     window.addEventListener('dragover', e => {
-        if (isFileDrag(e)) e.preventDefault();
-    });
-    window.addEventListener('dragleave', () => {
-        dragDepth = Math.max(0, dragDepth - 1);
-        if (dragDepth === 0) dropOverlay.hidden = true;
-    });
-    window.addEventListener('drop', e => {
         if (!isFileDrag(e)) return;
         e.preventDefault();
-        dragDepth = 0;
-        dropOverlay.hidden = true;
-        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-            addFilesToQueue(e.dataTransfer.files);
+        if (e.dataTransfer) e.dataTransfer.dropEffect = busy() ? 'none' : 'copy';
+        showDropState();
+    }, true);
+    window.addEventListener('dragleave', e => {
+        if (dragDepth === 0) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0 || !e.relatedTarget) hideDropState();
+    }, true);
+    window.addEventListener('dragend', hideDropState, true);
+    window.addEventListener('blur', hideDropState);
+    window.addEventListener('drop', e => {
+        const files = getDroppedFiles(e.dataTransfer);
+        if (!isFileDrag(e) && files.length === 0) return;
+        e.preventDefault();
+        hideDropState();
+        if (files.length > 0) {
+            addFilesToQueue(files);
+        } else {
+            showHud('Choose an image or video file from your device.');
         }
-    });
+    }, true);
 
     new ResizeObserver(() => {
         if (!busy() && (values.ratio === 'full' || inWallpaper)) needsSize = true;

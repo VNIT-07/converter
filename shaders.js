@@ -3,6 +3,55 @@
 // Pass 2 (blur):  separable Gaussian blur for character bloom glow.
 // Pass 3 (ink):   maps luminance to a crisp mipmapped glyph atlas over OLED black,
 //                 with optional full-resolution Original <-> ASCII split compare.
+// Intersect a rotating faceted crystal or a striped globe in object space.
+const studioSceneGLSL = `
+uniform int sceneShape;
+uniform float sceneAspect;
+vec3 sceneColor(vec2 uv, float time) {
+    vec2 screen = (uv - 0.5) * vec2(sceneAspect, 1.0);
+    vec3 eye = vec3(0.0, 0.0, 3.5);
+    vec3 ray = normalize(vec3(screen, -1.05));
+    float yaw = time * 0.45, tilt = 0.38;
+    mat2 spin = mat2(cos(yaw), sin(yaw), -sin(yaw), cos(yaw));
+    mat2 lean = mat2(cos(tilt), sin(tilt), -sin(tilt), cos(tilt));
+    eye.yz = lean * eye.yz;
+    ray.yz = lean * ray.yz;
+    eye.xz = spin * eye.xz;
+    ray.xz = spin * ray.xz;
+    vec3 light = normalize(vec3(-0.5, 0.8, 1.0));
+    light.yz = lean * light.yz;
+    light.xz = spin * light.xz;
+    vec3 normal = vec3(0.0), color;
+    if (sceneShape == 1) {
+        float nearHit = 0.0, farHit = 20.0;
+        for (int i = 0; i < 8; i++) {
+            vec3 n = vec3((i & 1) == 0 ? -1.0 : 1.0,
+                          (i & 2) == 0 ? -0.78 : 0.78,
+                          (i & 4) == 0 ? -1.0 : 1.0);
+            float slope = dot(n, ray), distanceToFace = 0.93 - dot(n, eye);
+            if (abs(slope) < 0.00001) {
+                if (distanceToFace < 0.0) return vec3(0.0);
+                continue;
+            }
+            float t = distanceToFace / slope;
+            if (slope > 0.0) farHit = min(farHit, t);
+            else if (t > nearHit) { nearHit = t; normal = normalize(n); }
+        }
+        if (farHit < nearHit) return vec3(0.0);
+        vec3 hit = eye + nearHit * ray;
+        color = mix(vec3(0.36, 0.44, 0.98), vec3(0.55, 1.0, 0.76), clamp(hit.y + 0.55, 0.0, 1.0));
+    } else {
+        float b = dot(eye, ray);
+        float disc = b * b - dot(eye, eye) + 1.0;
+        if (disc < 0.0) return vec3(0.0);
+        normal = normalize(eye + (-b - sqrt(disc)) * ray);
+        float bands = sin(normal.y * 19.0 + 1.1 * sin(atan(normal.z, normal.x) * 3.0));
+        color = mix(vec3(0.22, 0.31, 0.70), vec3(1.0, 0.62, 0.32), smoothstep(-0.65, 0.65, bands));
+    }
+    return color * (0.27 + 0.73 * max(dot(normal, light), 0.0));
+}
+`;
+
 window.ASCII_SHADERS = {
 vertex: `#version 300 es
 void main() {
@@ -18,6 +67,7 @@ uniform vec2 videoSize;
 uniform int fitMode;      // 0 = cover, 1 = contain, 2 = stretch
 uniform float flipX;
 uniform float useDemo;
+${studioSceneGLSL}
 uniform float clock;
 uniform float sharpness;
 uniform float contrast;
@@ -78,6 +128,7 @@ vec3 sampleVideo(vec2 uv) {
 }
 
 vec3 sampleSource(vec2 uv) {
+    if (sceneShape != 0) return sceneColor(vec2(flipX > 0.5 ? 1.0 - uv.x : uv.x, uv.y), clock);
     return useDemo > 0.5 ? demoFrame(uv) : sampleVideo(uv);
 }
 
@@ -147,7 +198,9 @@ uniform vec2 videoSize;
 uniform int fitMode;
 uniform float flipX;
 uniform float useDemo;
+${studioSceneGLSL}
 uniform float comparePos;
+uniform bool textFrame;
 uniform vec2 cells;
 uniform vec4 fx;           // x=scramble, y=matrix, z=pulse, w=unused
 uniform float glyphCount;
@@ -171,6 +224,7 @@ float hash(vec2 p) {
 }
 
 vec3 sampleOrig(vec2 uv) {
+    if (sceneShape != 0) return sceneColor(vec2(flipX > 0.5 ? 1.0 - uv.x : uv.x, uv.y), clock);
     if (useDemo > 0.5) return texture(scene, uv).rgb;
     vec2 vuv = uv;
     float canvasAspect = resolution.x / max(1.0, resolution.y);
@@ -233,6 +287,11 @@ void main() {
 
     float value = clamp(0.98 * sqrt(max(0.0, lum)) + (hash(cell) - 0.5) * 0.18 * dither, 0.0, 0.999);
     float index = floor(glyphCount * mix(value, hash(cell + floor(clock * 6.0)), change));
+
+    if (textFrame) {
+        frag = vec4(lum > threshold ? (index + 1.0) / 255.0 : 0.0, 0.0, 0.0, 1.0);
+        return;
+    }
 
     vec2 tile = vec2(mod(index, 8.0), floor(index / 8.0));
     vec2 dim = vec2(8.0, 8.0);

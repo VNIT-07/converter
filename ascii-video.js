@@ -192,7 +192,9 @@ const mix = (a, b, k) => a + (b - a) * k;
 
 let gl, gpu, needsSize = true, needsFont = true, paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let fps = 60, lastTime = 0, deadline = 0, stillFrame = 0;
-let request = 0, clock = 0, demoMode = true, videoReady = false, currentObjectUrl = null, hudTimer = 0;
+let request = 0, clock = 0, sourceKind = 'sample', sourceReady = true, currentObjectUrl = null, hudTimer = 0;
+let sourceRevision = 0, imageFrame = null, imageNeedsUpload = false, sceneShape = 0;
+const usesVideoElement = () => sourceKind === 'video' || sourceKind === 'camera';
 let sourceLabel = 'Sample animation', sourceError = false;
 let savedPlayback = null;
 let probedWebm = false, taintedWarned = false, currentFileName = 'sample', activePreset = 'neon';
@@ -222,7 +224,7 @@ function busy() {
 }
 
 function canPreview() {
-    return Boolean(gpu) && (demoMode || videoReady) && !sourceError;
+    return Boolean(gpu) && sourceReady && !sourceError;
 }
 
 function canRecord() {
@@ -241,14 +243,15 @@ function renderStill() {
 
 function updateStats() {
     if (!statsEl || !gpu) return;
-    if (demoMode || !videoReady) {
-        statsEl.textContent = `DEMO · ${gpu.cols}×${gpu.rows} ASCII · ${values.ratio} · ${displayFps} FPS`;
-        return;
+    const grid = `${gpu.cols}×${gpu.rows} ASCII · ${displayFps} FPS`;
+    if (sourceKind === 'image' && imageFrame) {
+        statsEl.textContent = `${imageFrame.width}×${imageFrame.height} image · ${grid}`;
+    } else if (usesVideoElement() && sourceReady) {
+        const duration = Number.isFinite(video.duration) ? video.duration.toFixed(1) + 's' : 'live';
+        statsEl.textContent = `${video.videoWidth}×${video.videoHeight} (${duration}) · ${grid}`;
+    } else {
+        statsEl.textContent = `${sourceLabel} · ${grid}`;
     }
-    const vw = video.videoWidth || 0;
-    const vh = video.videoHeight || 0;
-    const dur = Number.isFinite(video.duration) ? video.duration.toFixed(1) + 's' : 'live';
-    statsEl.textContent = `${vw}×${vh} (${dur}) · ${gpu.cols}×${gpu.rows} ASCII · ${displayFps} FPS`;
 }
 
 function setOption(key, v) {
@@ -276,8 +279,8 @@ function setOption(key, v) {
     }
     if (key === 'density') needsSize = true;
     if (key === 'glyphset' || key === 'glyphs') needsFont = true;
-    if (key === 'playback') video.playbackRate = clamp(v * 0.01, 0.25, 2.0);
-    if (key === 'muted') video.muted = v;
+    if (key === 'playback' && sourceKind === 'video') video.playbackRate = clamp(v * 0.01, 0.25, 2.0);
+    if (key === 'muted') video.muted = sourceKind === 'camera' || v;
 }
 
 function applyPreset(name) {
@@ -295,7 +298,7 @@ function autoTune(silent = false) {
     const tmp = document.createElement('canvas');
     tmp.width = W; tmp.height = H;
     const ctx = tmp.getContext('2d');
-    const source = (!demoMode && videoReady && video.readyState >= 2) ? video : canvas;
+    const source = imageFrame || (usesVideoElement() && video.readyState >= 2 ? video : canvas);
 
     try {
         if (source === canvas) render();
@@ -362,67 +365,135 @@ function autoTune(silent = false) {
     if (!silent) showHud('Adjusted contrast and brightness for this frame');
 }
 
-function savePng() {
-    if (busy() || !canPreview()) return;
+const imageFormats = {png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp'};
+const recorderFormats = {mp4: '', webm: ''};
+
+function detectFormats() {
+    const codecs = {
+        mp4: ['video/mp4;codecs=avc1', 'video/mp4'],
+        webm: ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm']
+    };
+    for (const [extension, candidates] of Object.entries(codecs)) {
+        recorderFormats[extension] = canRecord() ? candidates.find(mime => MediaRecorder.isTypeSupported(mime)) || '' : '';
+    }
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 1;
+    for (const option of byId('exportFormat').options) {
+        const ext = option.value;
+        if (ext in recorderFormats) option.disabled = !recorderFormats[ext];
+        if (ext in imageFormats) option.disabled = !probe.toDataURL(imageFormats[ext]).startsWith('data:' + imageFormats[ext] + ';');
+    }
+}
+
+function outputFormat(kind) {
+    const choice = byId('exportFormat').value;
+    if (choice !== 'auto') return choice;
+    if (kind === 'image') return 'png';
+    return recorderFormats.mp4 ? 'mp4' : recorderFormats.webm ? 'webm' : 'png';
+}
+
+function frameBlob(format) {
     const compare = values.compare;
-    const filename = `ascii-${currentFileName}.png`;
     try {
         setOption('compare', 0);
-        render();
-        canvas.toBlob(blob => {
-            if (!blob) { showHud('Could not save PNG'); return; }
-            triggerDownload(blob, filename);
-            showHud('Saved PNG ✓');
-        }, 'image/png');
-    } catch (err) {
-        showHud('Could not save this frame');
+        render(format === 'txt');
+        if (format === 'txt') {
+            const {cols, rows, characters} = gpu;
+            const pixels = new Uint8Array(cols * rows * 4);
+            gl.readPixels(0, 0, cols, rows, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            const lines = [];
+            for (let y = rows - 1; y >= 0; y--) {
+                let line = '';
+                for (let x = 0; x < cols; x++) {
+                    const index = pixels[(y * cols + x) * 4] - 1;
+                    line += characters[index] || ' ';
+                }
+                lines.push(line);
+            }
+            return Promise.resolve(new Blob([lines.join('\n') + '\n'], {type: 'text/plain;charset=utf-8'}));
+        }
+        return new Promise((resolve, reject) => {
+            canvas.toBlob(blob => {
+                if (blob?.type === imageFormats[format]) resolve(blob);
+                else reject(new Error('Image encoder unavailable'));
+            }, imageFormats[format], 0.93);
+        });
     } finally {
         setOption('compare', compare);
+        if (format === 'txt') gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         renderStill();
     }
 }
 
-function pickRecorderMime() {
-    if (typeof MediaRecorder === 'undefined') return '';
-    const candidates = [
-        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/mp4;codecs=avc1',
-        'video/mp4',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp9',
-        'video/webm;codecs=vp8',
-        'video/webm'
-    ];
-    for (const mime of candidates) {
-        if (MediaRecorder.isTypeSupported(mime)) return mime;
+async function exportCurrent(options = {}, format = outputFormat(sourceKind)) {
+    if (!canPreview() || exporting) return false;
+    if (format in recorderFormats) {
+        return new Promise(resolve => recordCurrentOnce({...options, mimeType: recorderFormats[format], onDone: resolve}));
     }
-    return '';
+    const {item, collectInto} = options;
+    const prefix = collectInto ? String(batchIndex + 1).padStart(2, '0') + '-' : '';
+    const filename = `${prefix}ascii-${currentFileName}.${format}`;
+    exporting = true;
+    exportCanceled = false;
+    updateActionButtons();
+    try {
+        const blob = await frameBlob(format);
+        if (exportCanceled) {
+            if (item) item.status = 'canceled';
+            return false;
+        }
+        if (collectInto) collectInto.push({name: filename, blob});
+        else triggerDownload(blob, filename);
+        if (item) { item.status = 'done'; item.progress = 100; }
+        if (!batchRunning) reportExport(`Downloaded ${filename}`);
+        return true;
+    } catch {
+        if (item) item.status = 'fail';
+        if (!batchRunning) reportExport('Could not save this frame.');
+        return false;
+    } finally {
+        exporting = false;
+        renderQueue();
+    }
+}
+
+function savePng() {
+    if (!busy()) exportCurrent({}, 'png');
 }
 
 function updateActionButtons() {
-    const multiple = queue.length > 1;
+    const multiple = activeIndex >= 0 && queue.length > 1;
     const locked = busy();
     const playable = canPreview();
-    const supported = canRecord();
+    const format = outputFormat(sourceKind);
     exportButtonLabel.textContent = locked
         ? 'Exporting…'
         : multiple
-            ? (zipBatchCheck.checked ? `Download all ${queue.length} as ZIP` : `Download all ${queue.length} videos`)
-            : (demoMode ? 'Download sample' : 'Download video');
-    bigExportBtn.disabled = locked || !gpu || !supported || (!multiple && !playable);
+            ? (zipBatchCheck.checked ? `Download all ${queue.length} as ZIP` : `Download all ${queue.length} files`)
+            : `Download ${format.toUpperCase()}`;
+    bigExportBtn.disabled = locked || !gpu || (!multiple && !playable);
     exportOneBtn.hidden = !multiple;
-    exportOneBtn.disabled = locked || !playable || !supported;
+    exportOneBtn.disabled = locked || !playable;
     byId('batchOptions').hidden = !multiple;
-    byId('exportHint').textContent = supported
-        ? 'Video downloads are silent. Keep this tab open during export.'
-        : 'Video export is unavailable in this browser. You can still save PNG frames.';
+    let hint = 'Saves the current ASCII frame.';
+    if (format === 'txt') hint = 'Saves the current character grid as UTF-8 text.';
+    if (format in recorderFormats) {
+        hint = sourceKind === 'video' || multiple ? 'Silent video. Keep this tab visible during export.'
+            : 'Records a silent six-second clip. Keep this tab visible.';
+    }
+    if (multiple && byId('exportFormat').value === 'auto') {
+        hint = recorderFormats.mp4 || recorderFormats.webm
+            ? 'Images download as PNG, videos as silent movies. Keep this tab visible during export.'
+            : 'This browser will save one PNG frame per file.';
+    }
+    byId('exportHint').textContent = hint;
     byId('pngBtn').disabled = locked || !playable;
     byId('autoBtn').disabled = locked || !playable;
     playPauseBtn.disabled = locked || !playable;
     compareBtn.disabled = locked || !playable;
     byId('clearQueueBtn').disabled = locked;
     for (const control of document.querySelectorAll(
-        '#dropCardBtn, #ratioQuick, .presets button, .sliders input, #advanced :is(input,select,button), #batchOptions input, .queue-list button'
+        '#dropCardBtn, #cameraBtn, #sceneChoice, #exportFormat, #ratioQuick, .presets button, .sliders input, #advanced :is(input,select,button), #batchOptions input, .queue-list button'
     )) {
         control.disabled = locked;
     }
@@ -435,7 +506,7 @@ function queueStatus(item, index) {
 
 function renderQueue() {
     queueBox.hidden = queue.length === 0;
-    queueTitle.textContent = `Videos (${queue.length})`;
+    queueTitle.textContent = `Files (${queue.length})`;
     queueList.replaceChildren();
 
     queue.forEach((item, i) => {
@@ -463,12 +534,12 @@ function renderQueue() {
         remove.className = 'qdel';
         remove.type = 'button';
         remove.setAttribute('aria-label', `Remove ${item.file.name}`);
-        remove.title = 'Remove video';
+        remove.title = 'Remove file';
         remove.textContent = '×';
         remove.onclick = () => {
             if (busy()) return;
             queue.splice(i, 1);
-            if (queue.length === 0) showSample();
+            if (queue.length === 0 && activeIndex >= 0) showSample();
             else if (i === activeIndex) activateQueueItem(Math.min(i, queue.length - 1));
             else if (i < activeIndex) activeIndex--;
             renderQueue();
@@ -482,24 +553,26 @@ function renderQueue() {
     updateActionButtons();
 }
 
+function fileKind(file) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|avif|bmp|svg|heic|heif)$/i.test(file.name)) return 'image';
+    if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|avi|ogv|3gp)$/i.test(file.name)) return 'video';
+    return '';
+}
+
 function addFilesToQueue(fileList) {
     if (busy()) return;
-    const files = Array.from(fileList || []).filter(f => {
-        if (!f) return false;
-        if (f.type && f.type.startsWith('video/')) return true;
-        return /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i.test(f.name || '');
-    });
-    if (files.length === 0) {
-        showHud('Please choose video files (MP4, WebM, MOV)');
+    const files = Array.from(fileList || []).filter(file => fileKind(file));
+    if (!files.length) {
+        showHud('Choose an image or video file.');
         return;
     }
     doneBanner.hidden = true;
     const wasEmpty = queue.length === 0;
     const firstNewIndex = queue.length;
     files.forEach(file => queue.push({file, status: 'queued', progress: 0}));
-    if (wasEmpty || !videoReady || files.length === 1) activateQueueItem(firstNewIndex);
+    if (wasEmpty || activeIndex < 0 || !sourceReady || files.length === 1) activateQueueItem(firstNewIndex);
     else renderQueue();
-    showHud(files.length === 1 ? 'Added 1 video' : `Added ${files.length} videos`);
+    showHud(files.length === 1 ? 'Added 1 file' : `Added ${files.length} files`);
 }
 
 function stepQueue(delta) {
@@ -525,9 +598,9 @@ function activateQueueItem(index, forBatch = false) {
             resolve(ok);
         };
         loadWaitTimer = setTimeout(() => {
-            markSourceError('This video took too long to load. Select it to retry.');
+            markSourceError('This file took too long to load. Select it to retry.');
         }, forBatch ? 15000 : 20000);
-        loadVideoFile(item.file, forBatch);
+        loadFile(item.file, forBatch);
         renderQueue();
     });
 }
@@ -547,40 +620,29 @@ function finishExportUI() {
     exporting = false;
     video.loop = true;
     video.playbackRate = values.playback / 100;
-    video.muted = batchRunning || values.muted;
+    video.muted = sourceKind === 'camera' || batchRunning || values.muted;
     setOption('compare', savedCompare);
     if (savedPlayback !== null) {
         paused = savedPlayback;
         savedPlayback = null;
         if (paused) video.pause();
+        else if (usesVideoElement() && !batchRunning) video.play().catch(() => {});
     }
     if (!batchRunning) exportBar.hidden = true;
     syncUI();
     renderQueue();
 }
 
-function recordCurrentOnce({batchLabel = '', item = null, collectInto = null, onDone = null} = {}) {
+function recordCurrentOnce({mimeType, batchLabel = '', item = null, collectInto = null, onDone = null} = {}) {
     if (exporting || !canPreview()) { if (onDone) onDone(false); return; }
     if (!canRecord()) {
         showHud('Video export is not supported in this browser');
         if (onDone) onDone(false);
         return;
     }
-    const usingDemo = demoMode;
-    const dur = usingDemo ? 6.0 : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10.0);
+    const timedClip = sourceKind !== 'video';
+    const dur = timedClip ? 6 : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null);
 
-    if (!usingDemo) {
-        try {
-            gl.bindTexture(gl.TEXTURE_2D, gpu.videoTex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-        } catch (err) {
-            showHud('Drop your video onto the screen first to export');
-            if (onDone) onDone(false);
-            return;
-        }
-    }
-
-    const mimeType = pickRecorderMime();
     const compare = values.compare;
     let stream;
     try {
@@ -607,7 +669,7 @@ function recordCurrentOnce({batchLabel = '', item = null, collectInto = null, on
     syncUI();
     exportBar.hidden = false;
     exportFill.value = 0;
-    exportLabel.textContent = `${batchLabel}0% · 0.0s / ${dur.toFixed(1)}s`;
+    exportLabel.textContent = dur ? `${batchLabel}0% · 0.0s / ${dur.toFixed(1)}s` : `${batchLabel}Recording…`;
 
     const baseName = item
         ? item.file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'video'
@@ -676,28 +738,33 @@ function recordCurrentOnce({batchLabel = '', item = null, collectInto = null, on
         exportStartTime = performance.now();
         try { recorder.start(250); }
         catch (_) { startFailed(); return; }
-        if (!usingDemo) {
+        if (!timedClip) {
             video.loop = false;
             video.playbackRate = 1.0;
             video.play().catch(() => {});
         }
+        if (sourceKind === 'camera') video.play().catch(() => stopExport(true));
         restart();
 
-        const maxWallMs = Math.max(25000, (dur + 12) * 1000);
+        let lastProgressTime = exportStartTime, previousElapsed = 0;
         exportTimer = setInterval(() => {
             const wallElapsed = performance.now() - exportStartTime;
-            const elapsed = usingDemo ? wallElapsed / 1000 : video.currentTime;
-            const pct = clamp(Math.round((elapsed / dur) * 100), 0, 100);
-            exportFill.value = pct;
-            exportLabel.textContent = `${batchLabel}${pct}% · ${elapsed.toFixed(1)}s / ${dur.toFixed(1)}s`;
+            const elapsed = timedClip ? wallElapsed / 1000 : video.currentTime;
+            if (elapsed > previousElapsed) lastProgressTime = performance.now();
+            previousElapsed = elapsed;
+            const pct = dur ? clamp(Math.round((elapsed / dur) * 100), 0, 100) : 0;
+            if (dur) exportFill.value = pct;
+            else exportFill.removeAttribute('value');
+            exportLabel.textContent = dur ? `${batchLabel}${pct}% · ${elapsed.toFixed(1)}s / ${dur.toFixed(1)}s`
+                : `${batchLabel}Recording · ${elapsed.toFixed(1)}s`;
             if (item && item.progress !== pct) {
                 item.progress = pct;
                 const status = queueList.children[activeIndex]?.querySelector('.qstat');
                 if (status) status.textContent = queueStatus(item, activeIndex);
             }
-            if (usingDemo && elapsed >= dur) stopExport(false);
-            if (!usingDemo && (video.ended || elapsed >= dur - 0.05)) stopExport(false);
-            else if (!usingDemo && wallElapsed >= maxWallMs) {
+            if (timedClip && elapsed >= dur) stopExport(false);
+            if (!timedClip && (video.ended || (dur && elapsed >= dur - 0.05))) stopExport(false);
+            else if (!timedClip && performance.now() - lastProgressTime >= 25000) {
                 recorder.onstop = null;
                 recorder.stop();
                 startFailed();
@@ -705,7 +772,7 @@ function recordCurrentOnce({batchLabel = '', item = null, collectInto = null, on
         }, 140);
     };
 
-    if (!usingDemo) {
+    if (!timedClip) {
         video.pause();
         let started = false;
         const go = () => {
@@ -733,18 +800,13 @@ function reportExport(text) {
 }
 
 function startPrimaryExport() {
-    if (busy() || !canRecord()) return;
-    if (queue.length > 1) startBatchExport();
-    else recordCurrentOnce({item: queue[activeIndex] || null});
+    if (busy()) return;
+    if (activeIndex >= 0 && queue.length > 1) startBatchExport();
+    else exportCurrent({item: queue[activeIndex] || null});
 }
 
 async function startBatchExport() {
     if (batchRunning || exporting || queue.length === 0) return;
-    if (!canRecord()) {
-        showHud('Video export is not supported in this browser');
-        return;
-    }
-
     const useZip = queue.length > 1 && zipBatchCheck.checked;
     const collected = useZip ? [] : null;
 
@@ -798,9 +860,7 @@ async function startBatchExport() {
             break;
         }
 
-        const ok = await new Promise(resolve => {
-            recordCurrentOnce({batchLabel: tag, item, collectInto: collected, onDone: resolve});
-        });
+        const ok = await exportCurrent({batchLabel: tag, item, collectInto: collected});
         if (ok) batchDoneCount++;
         else if (!exportCanceled) batchFailCount++;
 
@@ -812,15 +872,15 @@ async function startBatchExport() {
     try {
         if (useZip && collected.length > 0 && !exportCanceled) {
             exportFill.value = 100;
-            exportLabel.textContent = `Packing ${collected.length} videos into a ZIP…`;
+            exportLabel.textContent = `Packing ${collected.length} files into a ZIP…`;
             const zipBlob = await buildZipBlob(collected);
             if (!exportCanceled) {
-                const zipName = `ascii-videos-${collected.length}.zip`;
+                const zipName = `ascii-files-${collected.length}.zip`;
                 triggerDownload(zipBlob, zipName);
                 reportExport(`Downloaded ${zipName}${batchFailCount ? ` · ${batchFailCount} failed` : ''}`);
             }
         } else if (!exportCanceled) {
-            const noun = batchDoneCount === 1 ? 'video' : 'videos';
+            const noun = batchDoneCount === 1 ? 'file' : 'files';
             reportExport(`Downloaded ${batchDoneCount} ${noun}${batchFailCount ? ` · ${batchFailCount} failed` : ''}`);
         }
     } catch (_) {
@@ -834,7 +894,7 @@ async function startBatchExport() {
         exportBar.hidden = true;
         activePreset = selectedPreset;
         for (const [key, value] of Object.entries(selectedValues)) setOption(key, value);
-        if (selected !== activeIndex) activateQueueItem(selected);
+        if (selected !== activeIndex || (sourceKind === 'video' && !exportCanceled)) activateQueueItem(selected);
         else {
             video.playbackRate = values.playback / 100;
             video.muted = values.muted;
@@ -880,6 +940,10 @@ function syncUI() {
     playPauseBtn.setAttribute('aria-label', playbackLabel);
     playPauseBtn.title = playbackLabel;
     byId('playIcon').textContent = paused ? '▶' : 'Ⅱ';
+    const cameraActive = sourceKind === 'camera';
+    byId('cameraBtn').textContent = cameraActive ? 'Stop webcam' : 'Use webcam';
+    byId('cameraBtn').setAttribute('aria-pressed', String(cameraActive));
+    byId('sceneChoice').value = sourceKind === 'scene' ? currentFileName : '';
     sourceName.textContent = sourceLabel;
     sourceName.title = sourceLabel;
     if (gpu) showSourceState();
@@ -968,11 +1032,15 @@ function buildPanel() {
     });
 
     byId('helpBtn').onclick = () => byId('helpDialog').showModal();
+    byId('sceneChoice').onchange = chooseScene;
+    byId('cameraBtn').onclick = toggleCamera;
     byId('dropCardBtn').onclick = () => picker.click();
     bigExportBtn.onclick = startPrimaryExport;
     exportOneBtn.onclick = () => {
-        if (!busy()) recordCurrentOnce({item: queue[activeIndex] || null});
+        if (!busy()) exportCurrent({item: queue[activeIndex] || null});
     };
+    detectFormats();
+    byId('exportFormat').onchange = updateActionButtons;
     zipBatchCheck.onchange = updateActionButtons;
     byId('autoBtn').onclick = () => autoTune(false);
     byId('pngBtn').onclick = savePng;
@@ -980,10 +1048,10 @@ function buildPanel() {
         if (busy()) return;
         queue = [];
         doneBanner.hidden = true;
-        showSample();
+        if (activeIndex >= 0) showSample();
         renderQueue();
         byId('dropCardBtn').focus({preventScroll: true});
-        showHud('Video list cleared');
+        showHud('File list cleared');
     };
     byId('cancelExport').onclick = () => stopExport(true);
     compareBtn.onclick = toggleCompare;
@@ -1090,27 +1158,44 @@ function togglePause() {
     paused = !paused;
     if (paused) video.pause();
     else {
-        if (videoReady && !demoMode) video.play().catch(() => showHud('Could not play this video'));
+        if (sourceReady && usesVideoElement()) video.play().catch(() => showHud('Could not play this video'));
         restart();
     }
     syncUI();
 }
 
 function releaseSource() {
+    sourceRevision++;
+    sourceReady = false;
     video.pause();
+    if (video.srcObject) {
+        video.srcObject.getTracks().forEach(track => track.stop());
+        video.srcObject = null;
+    }
+    if (video.hasAttribute('src')) {
+        video.removeAttribute('src');
+        video.load();
+    }
+    imageFrame = null;
     if (currentObjectUrl) URL.revokeObjectURL(currentObjectUrl);
     currentObjectUrl = null;
+    sourceError = false;
+    taintedWarned = false;
+    sceneShape = 0;
+}
+
+function selectStandalone(kind) {
+    if (loadWaitResolve) loadWaitResolve(false);
+    releaseSource();
+    activeIndex = -1;
+    sourceKind = kind;
+    doneBanner.hidden = true;
+    renderQueue();
 }
 
 function showSample() {
-    if (loadWaitResolve) loadWaitResolve(false);
-    releaseSource();
-    video.removeAttribute('src');
-    video.load();
-    activeIndex = -1;
-    videoReady = false;
-    sourceError = false;
-    demoMode = true;
+    selectStandalone('sample');
+    sourceReady = true;
     currentFileName = 'sample';
     sourceLabel = 'Sample animation';
     syncUI();
@@ -1119,14 +1204,14 @@ function showSample() {
 function showSourceState() {
     if (sourceError) {
         message.textContent = sourceError;
-    } else if (!demoMode && !videoReady) {
+    } else if (!sourceReady) {
         message.textContent = 'Loading preview…';
     }
     message.hidden = canPreview();
 }
 
 function markSourceError(text) {
-    videoReady = false;
+    sourceReady = false;
     sourceError = text;
     const item = queue[activeIndex];
     if (item) item.status = 'fail';
@@ -1140,9 +1225,9 @@ function markSourceError(text) {
 }
 
 function loadSource(url, forBatch) {
-    demoMode = false;
+    sourceKind = 'video';
     sourceError = false;
-    videoReady = false;
+    sourceReady = false;
     video.loop = !forBatch;
     video.src = url;
     video.playbackRate = forBatch ? 1 : values.playback / 100;
@@ -1152,13 +1237,41 @@ function loadSource(url, forBatch) {
     syncUI();
 }
 
-function loadVideoFile(file, forBatch = false) {
+function loadFile(file, forBatch = false) {
     releaseSource();
     currentObjectUrl = URL.createObjectURL(file);
     sourceLabel = file.name;
     currentFileName = file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9_-]+/gi, '-').toLowerCase() || 'video';
     taintedWarned = false;
-    loadSource(currentObjectUrl, forBatch);
+    if (fileKind(file) === 'video') {
+        loadSource(currentObjectUrl, forBatch);
+        return;
+    }
+    sourceKind = 'image';
+    const revision = sourceRevision;
+    const img = new Image();
+    img.onload = () => {
+        if (revision !== sourceRevision || sourceError) return;
+        // Bound the upload size even for high-resolution phone photos.
+        const limit = gl && gpu ? Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE)) : 4096;
+        const scale = Math.min(1, limit / Math.max(img.naturalWidth, img.naturalHeight));
+        const frame = document.createElement('canvas');
+        frame.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        frame.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        try {
+            frame.getContext('2d').drawImage(img, 0, 0, frame.width, frame.height);
+            imageFrame = frame;
+            imageNeedsUpload = true;
+            markSourceReady();
+        } catch {
+            markSourceError('Could not read this image. Try PNG, JPEG, or WebP.');
+        }
+    };
+    img.onerror = () => {
+        if (revision === sourceRevision) markSourceError('This browser could not decode the image. Try PNG, JPEG, or WebP.');
+    };
+    img.src = currentObjectUrl;
+    syncUI();
 }
 
 function loadVideoPath(path) {
@@ -1172,13 +1285,66 @@ function loadVideoPath(path) {
     loadSource(url, false);
 }
 
-function onVideoReady() {
-    if (demoMode || videoReady) return;
+function chooseScene() {
+    const choice = byId('sceneChoice').value;
+    if (!choice) { showSample(); return; }
+    selectStandalone('scene');
+    sceneShape = choice === 'globe' ? 2 : 1;
+    sourceLabel = sceneShape === 2 ? 'Globe' : 'Crystal';
+    currentFileName = choice;
+    sourceReady = true;
+    syncUI();
+}
+
+async function toggleCamera() {
+    if (busy()) return;
+    if (sourceKind === 'camera') { showSample(); return; }
+    if (!navigator.mediaDevices?.getUserMedia) {
+        showHud('Webcam access needs HTTPS or localhost and a browser with camera support.');
+        return;
+    }
+    selectStandalone('camera');
+    sourceLabel = 'Webcam';
+    currentFileName = 'webcam';
+    const revision = sourceRevision;
+    syncUI();
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
+        if (revision !== sourceRevision) {
+            stream.getTracks().forEach(track => track.stop());
+            return;
+        }
+        stream.getVideoTracks()[0].onended = () => {
+            if (revision !== sourceRevision) return;
+            if (exporting) stopExport(true);
+            showSample();
+            showHud('Webcam disconnected.');
+        };
+        video.muted = true;
+        video.srcObject = stream;
+        await video.play();
+        if (revision === sourceRevision && paused) video.pause();
+    } catch (error) {
+        if (revision !== sourceRevision) return;
+        showSample();
+        showHud(error.name === 'NotAllowedError' ? 'Camera access was denied. Allow camera access to try again.' : 'Could not start the webcam. Check that a camera is connected and available.');
+    }
+}
+
+window.addEventListener('pagehide', () => {
+    if (sourceKind === 'camera') {
+        if (exporting) stopExport(true);
+        showSample();
+    }
+});
+
+function markSourceReady() {
+    if (sourceReady) return;
     sourceError = false;
-    videoReady = true;
+    sourceReady = true;
     const item = queue[activeIndex];
     if (item?.status === 'fail') item.status = 'queued';
-    if (!paused && !batchRunning) video.play().catch(() => {});
+    if (!paused && !batchRunning && usesVideoElement()) video.play().catch(() => {});
     if (loadWaitResolve) loadWaitResolve(true);
     if (!batchRunning) {
         const status = queueList.children[activeIndex]?.querySelector('.qstat');
@@ -1190,12 +1356,15 @@ function onVideoReady() {
     syncUI();
 }
 
+function onVideoReady() {
+    if (usesVideoElement() && video.readyState >= 2) markSourceReady();
+}
 video.addEventListener('loadeddata', onVideoReady);
 video.addEventListener('canplay', onVideoReady);
 video.addEventListener('ended', () => { if (exporting) stopExport(false); });
 
 video.addEventListener('error', () => {
-    if (demoMode) return;
+    if (!usesVideoElement() || !video.error) return;
     if (inWallpaper && !currentObjectUrl && !probedWebm && video.getAttribute('src') === './video.mp4') {
         probedWebm = true;
         video.src = './video.webm';
@@ -1218,6 +1387,7 @@ function buildFont() {
     ctx.font = 'bold 44px Consolas, "Yu Gothic", "Segoe UI Symbol", monospace';
     const base = values.glyphset === 'custom' ? values.glyphs : ramps[values.glyphset];
     const chars = Array.from((base && base.trim()) || ramps.classic).slice(0, 64);
+    gpu.characters = chars;
     gpu.glyphCount = chars.length;
     chars.forEach((ch, i) => ctx.fillText(ch, (i % 8) * 32 + 16, Math.floor(i / 8) * 48 + 24, 28));
     gl.bindTexture(gl.TEXTURE_2D, gpu.font);
@@ -1284,7 +1454,7 @@ function initialize() {
         font: createTexture(true), videoTex, labels,
         cols: 120, rows: 60, glyphCount: 32
     };
-    needsSize = needsFont = true;
+    needsSize = needsFont = imageNeedsUpload = true;
     message.hidden = true;
 }
 
@@ -1370,18 +1540,19 @@ function overlay(w, h) {
     return 1;
 }
 
-function render() {
+function render(textFrame = false) {
     if (needsSize) resize();
     if (needsFont) buildFont();
     const g = gpu, v = values;
     const w = canvas.width, h = canvas.height;
     const fitIndex = Math.max(0, fitModes.indexOf(v.fit));
-    const usingDemo = demoMode;
-
-    if (!usingDemo && videoReady && video.readyState >= 2) {
+    const usingDemo = sourceKind === 'sample';
+    const textureSource = imageFrame || video;
+    if (sourceReady && (imageFrame ? imageNeedsUpload : usesVideoElement() && video.readyState >= 2)) {
         gl.bindTexture(gl.TEXTURE_2D, g.videoTex);
         try {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, textureSource);
+            imageNeedsUpload = false;
         } catch (err) {
             if (!taintedWarned && err && err.name === 'SecurityError') {
                 taintedWarned = true;
@@ -1392,7 +1563,9 @@ function render() {
 
     let u = begin(g.scene, g.frame, {videoTex: g.videoTex});
     gl.uniform2f(u.resolution, g.frame.w, g.frame.h);
-    gl.uniform2f(u.videoSize, video.videoWidth || 16, video.videoHeight || 9);
+    gl.uniform2f(u.videoSize, imageFrame?.width || video.videoWidth || 16, imageFrame?.height || video.videoHeight || 9);
+    gl.uniform1i(u.sceneShape, sceneShape);
+    gl.uniform1f(u.sceneAspect, w / h);
     gl.uniform1i(u.fitMode, fitIndex);
     gl.uniform1f(u.flipX, +v.flipx);
     gl.uniform1f(u.useDemo, +usingDemo);
@@ -1421,11 +1594,14 @@ function render() {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, dial);
     }
 
-    u = begin(g.ink, null, {
+    u = begin(g.ink, textFrame ? g.temp : null, {
         scene: g.frame.tex, videoTex: g.videoTex, atlas: g.font, glow: g.glow.tex, labels: g.labels
     });
-    gl.uniform2f(u.resolution, w, h);
-    gl.uniform2f(u.videoSize, video.videoWidth || 16, video.videoHeight || 9);
+    gl.uniform1i(u.textFrame, +textFrame);
+    gl.uniform2f(u.resolution, textFrame ? g.cols : w, textFrame ? g.rows : h);
+    gl.uniform2f(u.videoSize, imageFrame?.width || video.videoWidth || 16, imageFrame?.height || video.videoHeight || 9);
+    gl.uniform1i(u.sceneShape, sceneShape);
+    gl.uniform1f(u.sceneAspect, w / h);
     gl.uniform1i(u.fitMode, fitIndex);
     gl.uniform1f(u.flipX, +v.flipx);
     gl.uniform1f(u.useDemo, +usingDemo);
@@ -1502,7 +1678,7 @@ window.wallpaperPropertyListener = {
     setPaused(value) {
         paused = Boolean(value);
         if (paused) video.pause();
-        else if (videoReady && !demoMode) video.play().catch(() => {});
+        else if (sourceReady && usesVideoElement()) video.play().catch(() => {});
         syncUI();
         restart();
     }

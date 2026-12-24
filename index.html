@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Turn your videos into animated ASCII art, right in your browser. Preview styles and download a video or still image.">
-  <meta name="theme-color" content="#f5f5f0">
-  <title>ASCII Studio · Video to ASCII converter</title>
+  <meta name="description" content="Create ASCII art from images, videos, a webcam, or animated 3D scenes. Export movies, still frames, and plain text.">
+  <meta name="theme-color" content="#080a0c">
+  <title>ASCII Studio · Live ASCII art converter</title>
   <link rel="stylesheet" href="studio.css">
   <script defer src="settings.js"></script>
   <script defer src="shaders.js"></script>
@@ -22,18 +22,28 @@
 
   <main id="workspace" class="workspace" tabindex="-1">
     <div class="intro">
-      <h1>Turn video into <span>ASCII.</span></h1>
-      <p>Pick a video, give it a style, and download it as animated text art.</p>
+      <h1>Turn media into <span>ASCII.</span></h1>
+      <p>Style a file, your camera, or a 3D scene in real time.</p>
     </div>
 
     <div class="studio">
       <section class="card source-card" aria-labelledby="sourceTitle">
-        <div class="card-header"><h2 id="sourceTitle">Add videos</h2></div>
+        <div class="card-header"><h2 id="sourceTitle">Choose a source</h2></div>
         <button id="dropCardBtn" class="drop-card" type="button" aria-describedby="fileHint">
           <span class="upload-icon" aria-hidden="true">↑</span>
           <span><strong>Choose files</strong><span class="drop-hint"> or drag and drop</span></span>
         </button>
-        <p id="fileHint" class="hint">MP4, WebM, or MOV. Add one or several.</p>
+        <p id="fileHint" class="hint">Add images or videos in formats your browser can open.</p>
+        <div class="source-actions">
+          <button id="cameraBtn" type="button" aria-pressed="false">Use webcam</button>
+          <label class="scene-choice">3D scene
+            <select id="sceneChoice">
+              <option value="">Choose…</option>
+              <option value="crystal">Crystal</option>
+              <option value="globe">Globe</option>
+            </select>
+          </label>
+        </div>
       </section>
 
       <div class="preview-column">
@@ -66,7 +76,7 @@
 
         <section id="queueBox" class="card queue-card" aria-labelledby="queueTitle" hidden>
           <div class="card-header">
-            <h2 id="queueTitle">Videos</h2>
+            <h2 id="queueTitle">Files</h2>
             <button id="clearQueueBtn" class="quiet" type="button">Clear all</button>
           </div>
           <ul id="queueList" class="queue-list"></ul>
@@ -125,14 +135,26 @@
               <option value="full">Fit preview</option>
             </select>
           </div>
+          <div class="format-row">
+            <label for="exportFormat">File format</label>
+            <select id="exportFormat">
+              <option value="auto">Automatic</option>
+              <option value="mp4">MP4 video</option>
+              <option value="webm">WebM video</option>
+              <option value="png">PNG image</option>
+              <option value="jpg">JPEG image</option>
+              <option value="webp">WebP image</option>
+              <option value="txt">Plain text (.txt)</option>
+            </select>
+          </div>
           <button id="bigExportBtn" class="primary" type="button" disabled><span aria-hidden="true">↓</span><span id="exportButtonLabel">Download sample</span></button>
           <div class="export-secondary">
             <button id="pngBtn" class="quiet" type="button" disabled>Save PNG frame</button>
             <button id="exportOneBtn" class="quiet" type="button" hidden>Download selected</button>
           </div>
           <div id="batchOptions" class="batch-options" hidden>
-            <label><input id="zipBatchCheck" type="checkbox" checked> Bundle videos in one ZIP</label>
-            <label><input id="batchAutoCheck" type="checkbox" checked> Auto adjust each video</label>
+            <label><input id="zipBatchCheck" type="checkbox" checked> Bundle files in one ZIP</label>
+            <label><input id="batchAutoCheck" type="checkbox" checked> Auto adjust each file</label>
           </div>
           <p id="exportHint" class="hint">Video downloads are silent. Keep this tab open during export.</p>
           <div id="exportBar" class="export-progress" hidden>
@@ -146,13 +168,13 @@
         </section>
       </div>
     </div>
-    <footer class="site-footer"><span class="privacy-dot" aria-hidden="true"></span> Videos are processed on your device.</footer>
+    <footer class="site-footer"><span class="privacy-dot" aria-hidden="true"></span> Sources are processed on your device.</footer>
   </main>
 
   <video id="src" muted loop playsinline preload="auto" aria-hidden="true"></video>
   <canvas id="dial" hidden></canvas>
-  <input id="picker" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" multiple hidden>
-  <div id="drop" class="drop-overlay" aria-hidden="true" hidden><div>Drop your videos here</div></div>
+  <input id="picker" type="file" accept="image/*,video/*,.png,.jpg,.jpeg,.webp,.avif,.gif,.bmp,.svg,.heic,.heif,.mp4,.webm,.mov,.m4v,.mkv,.avi,.ogv,.3gp" multiple hidden>
+  <div id="drop" class="drop-overlay" aria-hidden="true" hidden><div>Drop your files here</div></div>
   <div id="hud" class="toast" role="status" aria-atomic="true"></div>
 
   <dialog id="helpDialog" aria-labelledby="helpTitle">
@@ -161,9 +183,9 @@
       <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
     </div>
     <ol>
-      <li>Choose one or more videos from your device.</li>
+      <li>Choose images or videos, start your webcam, or select a 3D scene.</li>
       <li>Pick a style and adjust it while watching the preview.</li>
-      <li>Choose a frame shape and download a video or save a PNG frame.</li>
+      <li>Choose a frame shape and file format. Automatic saves images as PNG and moving sources as video.</li>
     </ol>
     <details>
       <summary>Keyboard shortcuts</summary>
@@ -172,7 +194,7 @@
         <dt><kbd>C</kbd></dt><dd>Compare</dd>
         <dt><kbd>P</kbd></dt><dd>Save PNG frame</dd>
         <dt><kbd>F</kbd></dt><dd>Toggle fullscreen</dd>
-        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next video</dd>
+        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next file</dd>
       </dl>
     </details>
   </dialog>

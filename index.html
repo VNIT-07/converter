@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Turn your videos into animated ASCII art, right in your browser. Preview styles and download a video or still image.">
+  <meta name="theme-color" content="#f5f5f0">
+  <title>ASCII Studio · Video to ASCII converter</title>
+  <link rel="stylesheet" href="studio.css">
+  <script defer src="settings.js"></script>
+  <script defer src="shaders.js"></script>
+  <script defer src="ascii-video.js"></script>
+</head>
+<body data-ratio="16:9">
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">&gt;_</span> ASCII Studio</div>
+      <button id="helpBtn" class="quiet" type="button"><span class="help-icon" aria-hidden="true">?</span> How to use</button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace" tabindex="-1">
+    <div class="intro">
+      <h1>Turn video into <span>ASCII.</span></h1>
+      <p>Pick a video, give it a style, and download it as animated text art.</p>
+    </div>
+
+    <div class="studio">
+      <section class="card source-card" aria-labelledby="sourceTitle">
+        <div class="card-header"><h2 id="sourceTitle">Add videos</h2></div>
+        <button id="dropCardBtn" class="drop-card" type="button" aria-describedby="fileHint">
+          <span class="upload-icon" aria-hidden="true">↑</span>
+          <span><strong>Choose files</strong><span class="drop-hint"> or drag and drop</span></span>
+        </button>
+        <p id="fileHint" class="hint">MP4, WebM, or MOV. Add one or several.</p>
+      </section>
+
+      <div class="preview-column">
+        <section id="preview" class="card preview-card" aria-labelledby="previewTitle">
+          <div class="card-header preview-heading">
+            <h2 id="previewTitle">Live preview</h2>
+            <span id="sourceName" class="source-name">Sample animation</span>
+          </div>
+          <div id="stage" class="stage">
+            <canvas id="sky" aria-label="Live ASCII preview"></canvas>
+            <div id="comparisonLabels" class="comparison-labels" hidden aria-hidden="true"><span>Original</span><span>ASCII</span></div>
+            <p id="message" class="stage-message" role="alert" hidden></p>
+            <noscript><p class="stage-message">Enable JavaScript to use the converter.</p></noscript>
+          </div>
+          <div class="preview-tools">
+            <div class="preview-actions">
+              <button id="playPauseBtn" class="icon-button" type="button" aria-label="Play preview" title="Play preview"><span id="playIcon" aria-hidden="true">▶</span></button>
+              <button id="compareBtn" class="quiet" type="button" aria-pressed="false">Compare</button>
+            </div>
+            <div class="preview-actions">
+              <span id="previewResolution" class="resolution"></span>
+              <button id="fullscreenBtn" class="icon-button fullscreen-icon" type="button" aria-label="Enter fullscreen" title="Enter fullscreen"><span aria-hidden="true"></span></button>
+            </div>
+          </div>
+          <div id="compareTools" class="compare-tools" hidden>
+            <label for="comparePosition">Original / ASCII split</label>
+            <input id="comparePosition" type="range" min="1" max="99" value="50">
+          </div>
+        </section>
+
+        <section id="queueBox" class="card queue-card" aria-labelledby="queueTitle" hidden>
+          <div class="card-header">
+            <h2 id="queueTitle">Videos</h2>
+            <button id="clearQueueBtn" class="quiet" type="button">Clear all</button>
+          </div>
+          <ul id="queueList" class="queue-list"></ul>
+        </section>
+      </div>
+
+      <div class="edit-column">
+        <section class="card style-card" aria-labelledby="styleTitle">
+          <div class="card-header">
+            <h2 id="styleTitle">Choose a style</h2>
+            <button id="autoBtn" class="quiet" type="button" title="Adjust the style to the current frame">Auto adjust</button>
+          </div>
+          <div class="presets" role="group" aria-label="Style presets">
+            <button type="button" data-preset="neon" aria-pressed="true"><span aria-hidden="true">@#*</span>Neon</button>
+            <button type="button" data-preset="oled" aria-pressed="false"><span aria-hidden="true">#%+</span>Crisp</button>
+            <button type="button" data-preset="cinema" aria-pressed="false"><span aria-hidden="true">o8%</span>Cinema</button>
+            <button type="button" data-preset="matrix" aria-pressed="false"><span aria-hidden="true">10#</span>Matrix</button>
+            <button type="button" data-preset="amber" aria-pressed="false"><span aria-hidden="true">+=#</span>Amber</button>
+            <button type="button" data-preset="braille" aria-pressed="false"><span aria-hidden="true">⠃⣇⣿</span>Braille</button>
+          </div>
+          <div class="sliders">
+            <div class="simple-row">
+              <label for="s-density">Text detail</label>
+              <output id="o-s-density" for="s-density">115%</output>
+              <input id="s-density" type="range" min="40" max="180" value="115">
+            </div>
+            <div class="simple-row">
+              <label for="s-brightness">Brightness</label>
+              <output id="o-s-brightness" for="s-brightness">120%</output>
+              <input id="s-brightness" type="range" min="35" max="220" value="120">
+            </div>
+            <div class="simple-row">
+              <label for="s-bloomstrength">Glow</label>
+              <output id="o-s-bloomstrength" for="s-bloomstrength">48%</output>
+              <input id="s-bloomstrength" type="range" min="0" max="150" value="48">
+            </div>
+          </div>
+          <details id="advanced">
+            <summary>Advanced settings</summary>
+            <div class="advanced-top">
+              <p id="stats" class="hint"></p>
+              <button id="defaults" class="quiet" type="button">Reset styles</button>
+            </div>
+            <div id="controls"></div>
+          </details>
+        </section>
+
+        <section class="card export-card" aria-labelledby="exportTitle">
+          <div class="card-header"><h2 id="exportTitle">Download</h2></div>
+          <div class="format-row">
+            <label for="ratioQuick">Frame shape</label>
+            <select id="ratioQuick">
+              <option value="16:9">Landscape · 16:9</option>
+              <option value="9:16">Portrait · 9:16</option>
+              <option value="1:1">Square · 1:1</option>
+              <option value="full">Fit preview</option>
+            </select>
+          </div>
+          <button id="bigExportBtn" class="primary" type="button" disabled><span aria-hidden="true">↓</span><span id="exportButtonLabel">Download sample</span></button>
+          <div class="export-secondary">
+            <button id="pngBtn" class="quiet" type="button" disabled>Save PNG frame</button>
+            <button id="exportOneBtn" class="quiet" type="button" hidden>Download selected</button>
+          </div>
+          <div id="batchOptions" class="batch-options" hidden>
+            <label><input id="zipBatchCheck" type="checkbox" checked> Bundle videos in one ZIP</label>
+            <label><input id="batchAutoCheck" type="checkbox" checked> Auto adjust each video</label>
+          </div>
+          <p id="exportHint" class="hint">Video downloads are silent. Keep this tab open during export.</p>
+          <div id="exportBar" class="export-progress" hidden>
+            <div class="card-header">
+              <p id="exportLabel">Preparing…</p>
+              <button id="cancelExport" class="quiet" type="button">Cancel</button>
+            </div>
+            <progress id="exportFill" aria-label="Video export progress" max="100" value="0"></progress>
+          </div>
+          <p id="doneBanner" class="export-result" role="status" hidden></p>
+        </section>
+      </div>
+    </div>
+    <footer class="site-footer"><span class="privacy-dot" aria-hidden="true"></span> Videos are processed on your device.</footer>
+  </main>
+
+  <video id="src" muted loop playsinline preload="auto" aria-hidden="true"></video>
+  <canvas id="dial" hidden></canvas>
+  <input id="picker" type="file" accept="video/*,.mp4,.webm,.mov,.m4v" multiple hidden>
+  <div id="drop" class="drop-overlay" aria-hidden="true" hidden><div>Drop your videos here</div></div>
+  <div id="hud" class="toast" role="status" aria-atomic="true"></div>
+
+  <dialog id="helpDialog" aria-labelledby="helpTitle">
+    <div class="card-header">
+      <h2 id="helpTitle">How to use ASCII Studio</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
+    </div>
+    <ol>
+      <li>Choose one or more videos from your device.</li>
+      <li>Pick a style and adjust it while watching the preview.</li>
+      <li>Choose a frame shape and download a video or save a PNG frame.</li>
+    </ol>
+    <details>
+      <summary>Keyboard shortcuts</summary>
+      <dl class="shortcuts">
+        <dt><kbd>Space</kbd></dt><dd>Play or pause</dd>
+        <dt><kbd>C</kbd></dt><dd>Compare</dd>
+        <dt><kbd>P</kbd></dt><dd>Save PNG frame</dd>
+        <dt><kbd>F</kbd></dt><dd>Toggle fullscreen</dd>
+        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous or next video</dd>
+      </dl>
+    </details>
+  </dialog>
+</body>
+</html>
